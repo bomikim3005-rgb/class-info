@@ -20,7 +20,7 @@ BIGQUERY_SQL = """
 select studio, weekday, start_time as start, class_name,
        coalesce(instructor, '') as instructor, coalesce(room, '') as room,
        coalesce(duration, '') as duration, coalesce(price, '') as price,
-       '' as notes, format_date('%Y-%m-%d', class_date) as date,
+       coalesce(concat('Sub for ', subbing_for), '') as notes, format_date('%Y-%m-%d', class_date) as date,
        if(is_new, '1', '') as is_new,
        if(status = 'cancelled', 'cancelled', '') as status,
        coalesce(format_timestamp('%Y-%m-%d %H:%M', cancelled_at, 'America/Los_Angeles'), '')

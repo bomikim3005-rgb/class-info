@@ -338,7 +338,9 @@ def scrape(source: dict, until: date) -> list:
         found = [r for page in pages for r in parse(page, source["parse"])[0]]
     for r in found:
         if r["date"] <= until.isoformat():
-            rows[(r["studio"], r["date"], r["start"], r["class_name"])] = r
+            # The instructor is part of the key: a studio may list a sub's class next to
+            # the original one (same time and name), and both should be kept.
+            rows[(r["studio"], r["date"], r["start"], r["class_name"], r["instructor"])] = r
     return sorted(rows.values(), key=lambda r: (r["date"], r["start"], r["studio"]))
 
 
@@ -356,8 +358,12 @@ def scrape(source: dict, until: date) -> list:
 #   Momence run, which no longer shows the rest of that day's classes and starts at
 #   tomorrow, can't cancel tonight's. A class whose instructor, studio and
 #   date are listed in that run with the same name or the same start time was
-#   renamed or moved, not cancelled: it's left out, as its new version is listed.
+#   renamed or moved, not cancelled: it's left out, as its new version is listed. So
+#   is one listed again at the same time and name with its instructor added or dropped.
 #   A class that comes back later is scheduled again.
+# - A class is its studio, date, start time, name and instructor, so a sub's class is a
+#   new class (and the original is cancelled once the studio drops it). subbing_for
+#   names the instructor(s) listed for the same time and name before it appeared.
 # - Everything else is 'scheduled', in the version from the last run that listed it.
 # - is_new: first seen within the last two days of runs (today's or yesterday's), and
 #   missing from the run before that. Classes that only entered the DAYS_AHEAD window
@@ -385,10 +391,10 @@ runs as (  -- one row per studio source per daily run
 before_start as (
     select
         *,
-        min(scraped_at) over (partition by studio, class_date, start_time, class_name)
-            as first_seen_at,
-        row_number() over (partition by studio, class_date, start_time, class_name
-                           order by scraped_at desc) as rn
+        min(scraped_at) over (partition by studio, class_date, start_time, class_name,
+                                           instructor) as first_seen_at,
+        row_number() over (partition by studio, class_date, start_time, class_name,
+                           instructor order by scraped_at desc) as rn
     from listings
     where scraped_at <= class_start
 ),
@@ -408,11 +414,15 @@ first_missed as (  -- the first run after the class was last listed that left it
 missed_run as (
     select
         m.*,
-        exists (  -- renamed or moved: same teacher, studio and day, same name or time
+        exists (  -- renamed or moved: same teacher, studio and day, same name or time;
+                  -- or the same class with its instructor added or dropped
             select 1 from listings as x
             where x.scraped_at = m.run_at and x.source = m.source and x.studio = m.studio
-              and x.class_date = m.class_date and x.instructor = m.instructor
-              and (x.class_name = m.class_name or x.start_time = m.start_time)
+              and x.class_date = m.class_date
+              and ((x.instructor = m.instructor
+                    and (x.class_name = m.class_name or x.start_time = m.start_time))
+                   or (x.class_name = m.class_name and x.start_time = m.start_time
+                       and (x.instructor is null or m.instructor is null)))
         ) as replaced
     from first_missed as m
 ),
@@ -420,16 +430,30 @@ newest_run as (
     select source, run_at from runs where recency = 1
 ),
 prior_run as (  -- the last run before the one that first saw the class
-    select l.studio, l.class_date, l.start_time, l.class_name, max(r.run_at) as run_at
+    select l.studio, l.class_date, l.start_time, l.class_name, l.instructor,
+           max(r.run_at) as run_at
     from latest as l
     inner join runs as r on r.source = l.source and r.run_at < l.first_seen_at
-    group by l.studio, l.class_date, l.start_time, l.class_name
+    group by l.studio, l.class_date, l.start_time, l.class_name, l.instructor
+),
+subs as (  -- instructors listed for the same class (time and name) before this one
+    select l.studio, l.class_date, l.start_time, l.class_name, l.instructor,
+           string_agg(distinct x.instructor, ', ' order by x.instructor) as subbing_for
+    from latest as l
+    inner join listings as x
+        on x.studio = l.studio and x.class_date = l.class_date
+       and x.start_time = l.start_time and x.class_name = l.class_name
+       and coalesce(x.instructor, '') != coalesce(l.instructor, '')
+       and x.instructor is not null and l.instructor is not null
+       and x.scraped_at < l.first_seen_at
+    group by l.studio, l.class_date, l.start_time, l.class_name, l.instructor
 )
 select
     l.source, l.studio, l.class_date, l.weekday, l.start_time, l.class_name,
     l.instructor, l.room, l.duration, l.price, l.class_start,
     l.first_seen_at, l.scraped_at as last_seen_at,
     l.class_start < current_timestamp() as is_past,
+    s.subbing_for,
     if(m.run_at is null, 'scheduled', 'cancelled') as status,
     m.run_at as cancelled_at,
     coalesce(m.run_at is null and p.run_at is not null
@@ -441,10 +465,16 @@ from latest as l
 left join missed_run as m
     on l.studio = m.studio and l.class_date = m.class_date
    and l.start_time = m.start_time and l.class_name = m.class_name
+   and coalesce(l.instructor, '') = coalesce(m.instructor, '')
 left join newest_run as n on l.source = n.source
 left join prior_run as p
     on l.studio = p.studio and l.class_date = p.class_date
    and l.start_time = p.start_time and l.class_name = p.class_name
+   and coalesce(l.instructor, '') = coalesce(p.instructor, '')
+left join subs as s
+    on l.studio = s.studio and l.class_date = s.class_date
+   and l.start_time = s.start_time and l.class_name = s.class_name
+   and coalesce(l.instructor, '') = coalesce(s.instructor, '')
 where not coalesce(m.replaced, false)  -- the new version is listed instead
 """
 

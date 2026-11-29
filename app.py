@@ -152,8 +152,11 @@ else:
         one = len(fresh) == 1
         st.caption(f"{len(fresh)} upcoming class{'' if one else 'es'} added in the last two days.")
         with st.container(height=min(260, 60 + 37 * len(fresh)), border=False):
-            class_table(fresh, {"date_label": "date", "time_label": "time", "studio": "studio",
-                                "class_name": "class", "instructor": "instructor", "price": "price"})
+            cols = {"date_label": "date", "time_label": "time", "studio": "studio",
+                    "class_name": "class", "instructor": "instructor", "price": "price"}
+            if fresh["notes"].str.strip().any():  # e.g. "Sub for ..."
+                cols["notes"] = "notes"
+            class_table(fresh, cols)
 
 n_on = int((picked["status"] != "cancelled").sum())
 n_off = len(picked) - n_on
