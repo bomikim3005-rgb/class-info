@@ -43,10 +43,20 @@ def load_csv(mtimes):
     return L.load_data()
 
 
+def key_info(key) -> dict:
+    return json.loads(key) if isinstance(key, str) else dict(key)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def bigquery_version(project: str, key) -> str:
+    # Checked at most once a minute; a new scrape changes it, which reloads the classes.
+    return L.bigquery_version(project, key_info(key))
+
+
 @st.cache_data(ttl=900, show_spinner="Loading classes from BigQuery...")
-def load_bigquery(project: str, key: str):
-    info = json.loads(key) if isinstance(key, str) else dict(key)
-    return L.load_bigquery_classes(project, info)
+def load_bigquery(project: str, key, version: str):
+    # version isn't used here: it makes the cache reload as soon as a scrape lands.
+    return L.load_bigquery_classes(project, key_info(key))
 
 
 @st.cache_data
@@ -64,8 +74,8 @@ project, key = secret("BQ_PROJECT"), secret("GCP_SA_KEY")
 if project and key:
     try:
         # BigQuery holds the dated classes; classes.csv still supplies the weekly ones.
-        classes = pd.concat([classes[classes["date"] == ""], load_bigquery(project, key)],
-                            ignore_index=True)
+        dated = load_bigquery(project, key, bigquery_version(project, key))
+        classes = pd.concat([classes[classes["date"] == ""], dated], ignore_index=True)
         from_bigquery = True
     except Exception as e:  # show the kind of failure, never credentials
         st.warning(f"Couldn't load classes from BigQuery ({type(e).__name__}); "

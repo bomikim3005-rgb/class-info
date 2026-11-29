@@ -67,13 +67,24 @@ def studio_rank(studio: str) -> int:
                 len(STUDIO_ORDER))
 
 
-def load_bigquery_classes(project: str, key_info: dict) -> pd.DataFrame:
-    """All dated classes in BigQuery (the last ~60 days and the next ~60)."""
+def bigquery_client(project: str, key_info: dict):
     from google.cloud import bigquery
     from google.oauth2 import service_account
 
     creds = service_account.Credentials.from_service_account_info(key_info)
-    client = bigquery.Client(project=project, credentials=creds)
+    return bigquery.Client(project=project, credentials=creds)
+
+
+def bigquery_version(project: str, key_info: dict) -> str:
+    """When the class listings table last changed (each scrape appends to it). A free
+    metadata lookup, not a query."""
+    table = bigquery_client(project, key_info).get_table(f"{project}.class_info.class_listings")
+    return table.modified.isoformat() if table.modified else ""
+
+
+def load_bigquery_classes(project: str, key_info: dict) -> pd.DataFrame:
+    """All dated classes in BigQuery (the last ~60 days and the next ~60)."""
+    client = bigquery_client(project, key_info)
     rows = [dict(r) for r in client.query(BIGQUERY_SQL.format(project=project)).result()]
     return pd.DataFrame(rows, columns=CLASS_COLUMNS).fillna("")
 
