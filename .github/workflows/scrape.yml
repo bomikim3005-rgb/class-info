@@ -8,9 +8,15 @@ name: scrape
 
 on:
   schedule:
-    # 12:17 UTC = 4:17 Pacific (PST), before any class starts, so the day's classes
-    # are captured while they're still listed. GitHub may start it a few minutes late.
-    - cron: "17 12 * * *"
+    # Every 6 hours: 12:17, 18:17, 00:17 and 06:17 UTC = 4:17 am, 10:17 am, 4:17 pm and
+    # 10:17 pm Pacific (PST). The 4:17 am run captures the day's classes before any starts.
+    # GitHub may start runs late.
+    - cron: "17 0,6,12,18 * * *"
+    # Every 30 minutes, a check (the "Due before first class?" step) that scrapes only
+    # if today's first class starts within the hour and nothing has run since that hour
+    # began, so the day gets one fresh scrape about an hour before its first class.
+    # Minutes 7 and 37 avoid the top and bottom of the hour, when GitHub is busiest.
+    - cron: "7,37 * * * *"
   workflow_dispatch:        # "Run workflow" button for manual runs
 
 concurrency:
@@ -46,5 +52,19 @@ jobs:
         # destroyed after the job.
         run: printf '%s' "$GCP_SA_KEY" > "$GOOGLE_APPLICATION_CREDENTIALS"
 
+      - name: Due before first class?
+        id: gate
+        # Only the every-30-minutes schedule is checked; the 6-hourly and manual runs
+        # always scrape.
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ "$SCHEDULE" = "7,37 * * * *" ]; then
+            python update_schedules.py --due-before-first-class >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Scrape booking pages -> BigQuery
+        if: steps.gate.outputs.run == 'true'
         run: python update_schedules.py --bigquery

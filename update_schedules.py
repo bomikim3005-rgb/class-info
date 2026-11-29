@@ -20,6 +20,7 @@ so classes stay available after they've happened. GitHub Actions runs that daily
 
 Run:
     python update_schedules.py              # update classes.csv
+    python update_schedules.py --due-before-first-class   # run=true/false (workflow check)
     python update_schedules.py --dry-run    # print what would be written
     python update_schedules.py --days 14    # look 14 days ahead instead of 60
     python update_schedules.py --bigquery   # append to BigQuery; needs BQ_PROJECT and
@@ -504,7 +505,40 @@ def bigquery_rows(source: dict, rows: list, scraped_at: datetime) -> list:
             for r in rows]
 
 
+def due_before_first_class(project: str, now: datetime = None) -> bool:
+    """True if today's first scheduled class starts within the next hour and no run has
+    loaded classes since that hour began. The workflow checks this every 30 minutes, so
+    the day's classes get one fresh scrape about an hour before the first one; a late
+    start by GitHub still runs it once, and never twice."""
+    from google.cloud import bigquery
+
+    now = now or datetime.now(timezone.utc)
+    sql = f"""
+        select
+          (select min(timestamp(datetime(class_date, parse_time('%H:%M', start_time)),
+                                '{LOCAL_TZ}'))
+           from `{project}.{BQ_DATASET}.{BQ_VIEW}`
+           where class_date = current_date('{LOCAL_TZ}') and status = 'scheduled')
+            as first_class,
+          (select max(scraped_at) from `{project}.{BQ_DATASET}.{BQ_TABLE}`
+           where class_date >= current_date('{LOCAL_TZ}')) as last_run"""
+    row = list(bigquery.Client(project=project).query(sql).result())[0]
+    first, last_run = row["first_class"], row["last_run"]
+    if first is None:
+        print("No classes scheduled today.", file=sys.stderr)
+        return False
+    window = first - timedelta(hours=1)
+    local = lambda t: t.astimezone(ZoneInfo(LOCAL_TZ)).strftime("%H:%M")
+    print(f"First class today {local(first)}; last run "
+          f"{local(last_run) if last_run else 'none'}.", file=sys.stderr)
+    return window <= now < first and (last_run is None or last_run < window)
+
+
 def main():
+    if "--due-before-first-class" in sys.argv:
+        project = os.getenv("BQ_PROJECT") or sys.exit("needs BQ_PROJECT set")
+        print("run=true" if due_before_first_class(project) else "run=false")
+        return
     days = int(sys.argv[sys.argv.index("--days") + 1]) if "--days" in sys.argv else DAYS_AHEAD
     until = date.today() + timedelta(days=days)
     to_bigquery = "--bigquery" in sys.argv

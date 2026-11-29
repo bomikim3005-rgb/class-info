@@ -18,7 +18,7 @@ A Streamlit map of drop-in dance classes at Bay Area studios. Pick a date to see
 - **`studios.csv`** has one row per studio: name, address, coordinates, website and notes.
 - **`classes.csv`** has weekly classes (empty `date`), plus dated classes when you run the scraper locally.
 - **BigQuery `class_info.class_listings`** is append-only, with one row per class per daily run. It's partitioned by class date, and each partition expires 60 days after the class (the BigQuery sandbox maximum).
-- **BigQuery view `class_info.classes`** has one row per class. Past classes are frozen: the daily run never loads a class that has already started, and each one keeps the version saved before it began. Future classes come from the latest run. A class that a run listed and a later run (before the class started) didn't is marked `status = 'cancelled'`, and `cancelled_at` is the time of the first run that no longer listed it. Runs happen daily, so that's when the cancellation was noticed, within a day of when it happened. Everything else is `scheduled`. `is_new` marks classes the latest run saw for the first time (ones that only entered the 60-day window don't count).
+- **BigQuery view `class_info.classes`** has one row per class. Past classes are frozen: the daily run never loads a class that has already started, and each one keeps the version saved before it began. Future classes come from the latest run. A class that a run listed and a later run (before the class started) didn't is marked `status = 'cancelled'`, and `cancelled_at` is the time of the first run that no longer listed it. Runs happen every few hours, so that's when the cancellation was noticed, within about 6 hours of when it happened. Everything else is `scheduled`. `is_new` marks classes the latest run saw for the first time (ones that only entered the 60-day window don't count).
 
 The app shows past classes in grey italics, crosses out cancelled ones (with the date the cancellation was noticed), and lists newly added classes at the top. For each studio and date, the app shows dated classes when there are any for that studio's covered range, and the weekly timetable otherwise.
 
@@ -37,7 +37,7 @@ To read from BigQuery locally, set `BQ_PROJECT` and `GCP_SA_KEY` (the key JSON's
 
 ## Daily collection (GitHub Actions)
 
-[`.github/workflows/scrape.yml`](.github/workflows/scrape.yml) runs `python update_schedules.py --bigquery` every day at 4:17 am Pacific. Add these repository secrets:
+[`.github/workflows/scrape.yml`](.github/workflows/scrape.yml) runs `python update_schedules.py --bigquery` every 6 hours (4:17 am, 10:17 am, 4:17 pm and 10:17 pm Pacific), and once more about an hour before each day's first class. For that, a short check runs every 30 minutes and scrapes only when today's first scheduled class (from BigQuery) starts within the hour and nothing has run since that hour began. Add these repository secrets:
 
 - `BQ_PROJECT`: the Google Cloud project ID.
 - `GCP_SA_KEY`: a service account key that can create and write tables (BigQuery Data Editor + BigQuery Job User).
