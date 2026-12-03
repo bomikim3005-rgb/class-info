@@ -135,22 +135,37 @@ SOURCES = [
 class Browser:
     """A headless Chrome tab driven over the DevTools protocol."""
 
-    def __init__(self):
+    def __init__(self, attempts=3):
+        # Chrome occasionally starts slowly (or hangs) on a busy runner; give it a
+        # minute, then kill it and try a fresh launch rather than failing the run.
+        for attempt in range(1, attempts + 1):
+            port = self._launch(timeout=60)
+            if port:
+                break
+            print(f"Chrome didn't start (attempt {attempt}/{attempts})", file=sys.stderr)
+            self.close()
+        else:
+            raise RuntimeError(f"Chrome failed to start after {attempts} attempts")
+        tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json"))
+        page = next(t for t in tabs if t["type"] == "page")
+        self.ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=60)
+        self.msg_id = 0
+
+    def _launch(self, timeout):
+        """Start Chrome; return its DevTools port, or None if it isn't up in time."""
         self.profile = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.proc = subprocess.Popen(
             [CHROME, "--headless=new", "--disable-gpu", "--remote-debugging-port=0",
              f"--user-data-dir={self.profile.name}", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = Path(self.profile.name) / "DevToolsActivePort"
-        for _ in range(100):  # Chrome writes its port here once it's listening
-            if port_file.exists() and port_file.read_text().strip():
-                break
+        end = time.time() + timeout
+        while time.time() < end and self.proc.poll() is None:
+            # Chrome writes its port here once it's listening
+            if port_file.exists() and (text := port_file.read_text().strip()):
+                return text.split()[0]
             time.sleep(0.2)
-        port = port_file.read_text().split()[0]
-        tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json"))
-        page = next(t for t in tabs if t["type"] == "page")
-        self.ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=60)
-        self.msg_id = 0
+        return None
 
     def call(self, method, **params):
         self.msg_id += 1
